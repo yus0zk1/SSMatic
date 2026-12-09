@@ -1,0 +1,10 @@
+#define IDI_APP         1
+#define IDD_SETTINGS    101
+#define IDC_LBL_HOTKEY  1001
+#define IDC_HOTKEY      1002
+#define IDC_RESET       1003
+#define IDC_HINT        1004
+#define IDC_STARTUP     1005
+#define IDC_GROUP       1006
+#define IDC_KEYS        1007
+#define IDC_ACTIONS     1008

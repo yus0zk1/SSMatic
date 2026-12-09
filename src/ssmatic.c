@@ -14,6 +14,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
+#include "../res/resource.h"
 
 #define APP_NAME          L"SSMatic"
 #define MAIN_CLASS        L"SSMatic.Main"
@@ -22,11 +23,12 @@
 #define WM_REMOTE_CAPTURE (WM_APP + 2)
 #define HOTKEY_ID         1
 #define TIMER_CAPTURE     1
-#define IDI_APP           1
+#define DEFAULT_HOTKEY    L"PrintScreen"
 
-enum { CMD_CAPTURE = 100, CMD_STARTUP, CMD_EXIT };
+enum { CMD_CAPTURE = 100, CMD_SETTINGS, CMD_STARTUP, CMD_EXIT };
 
 static const WCHAR RUN_KEY[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+static const WCHAR CFG_KEY[] = L"Software\\SSMatic";
 
 /* ------------------------------------------------------------------ */
 /* Minimal libc: the compiler may emit calls to these.                 */
@@ -61,6 +63,7 @@ static HICON     g_icon;
 static UINT      g_taskbarCreated;
 static BOOL      g_tr;                  /* Turkish UI */
 static UINT      g_mods, g_vk;
+static BOOL      g_registered;          /* hotkey currently registered */
 static WCHAR     g_hotkeyText[64];
 
 static HFONT     g_font;
@@ -108,10 +111,40 @@ static const KeyName g_keyNames[] = {
     { L"RIGHT",       L"Right",       VK_RIGHT },
 };
 
-static BOOL ParseHotkey(const WCHAR *spec)
+/* Display name of a supported key, or NULL if the key is not supported. */
+static const WCHAR *KeyLabel(UINT vk, WCHAR *tmp)
 {
-    WCHAR buf[64], keyLabel[16], *p;
-    const WCHAR *label = NULL;
+    UINT i;
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) {
+        tmp[0] = (WCHAR)vk;
+        tmp[1] = 0;
+        return tmp;
+    }
+    if (vk >= VK_F1 && vk <= VK_F24) {
+        wsprintfW(tmp, L"F%d", (int)(vk - VK_F1 + 1));
+        return tmp;
+    }
+    for (i = 0; i < ARRAYSIZE(g_keyNames); i++)
+        if (g_keyNames[i].vk == vk) return g_keyNames[i].label;
+    return NULL;
+}
+
+/* "Ctrl+Shift+S"; with vk == 0 only the modifiers ("Ctrl+Shift+"). */
+static void HotkeyText(UINT mods, UINT vk, WCHAR *out)
+{
+    WCHAR tmp[16];
+    const WCHAR *label;
+    out[0] = 0;
+    if (mods & MOD_CONTROL) lstrcatW(out, L"Ctrl+");
+    if (mods & MOD_ALT)     lstrcatW(out, L"Alt+");
+    if (mods & MOD_SHIFT)   lstrcatW(out, L"Shift+");
+    if (mods & MOD_WIN)     lstrcatW(out, L"Win+");
+    if (vk && (label = KeyLabel(vk, tmp)) != NULL) lstrcatW(out, label);
+}
+
+static BOOL ParseHotkey(const WCHAR *spec, UINT *outMods, UINT *outVk)
+{
+    WCHAR buf[64], *p;
     UINT mods = 0, vk = 0, i;
 
     if (lstrlenW(spec) >= (int)ARRAYSIZE(buf)) return FALSE;
@@ -139,38 +172,49 @@ static BOOL ParseHotkey(const WCHAR *spec)
         else if (!tok[1] && ((tok[0] >= L'A' && tok[0] <= L'Z') ||
                              (tok[0] >= L'0' && tok[0] <= L'9'))) {
             vk = tok[0];
-            keyLabel[0] = tok[0];
-            keyLabel[1] = 0;
-            label = keyLabel;
         } else if (tok[0] == L'F' && tok[1] >= L'0' && tok[1] <= L'9' &&
                    (!tok[2] || (tok[2] >= L'0' && tok[2] <= L'9' && !tok[3]))) {
             int n = tok[1] - L'0';
             if (tok[2]) n = n * 10 + (tok[2] - L'0');
             if (n < 1 || n > 24) return FALSE;
             vk = VK_F1 + n - 1;
-            wsprintfW(keyLabel, L"F%d", n);
-            label = keyLabel;
         } else {
             for (i = 0; i < ARRAYSIZE(g_keyNames); i++)
                 if (StrEq(tok, g_keyNames[i].name)) break;
             if (i == ARRAYSIZE(g_keyNames)) return FALSE;
             vk = g_keyNames[i].vk;
-            label = g_keyNames[i].label;
         }
         if (last) break;
         p++;
     }
     if (!vk) return FALSE;
-
-    g_mods = mods;
-    g_vk = vk;
-    g_hotkeyText[0] = 0;
-    if (mods & MOD_CONTROL) lstrcatW(g_hotkeyText, L"Ctrl+");
-    if (mods & MOD_ALT)     lstrcatW(g_hotkeyText, L"Alt+");
-    if (mods & MOD_SHIFT)   lstrcatW(g_hotkeyText, L"Shift+");
-    if (mods & MOD_WIN)     lstrcatW(g_hotkeyText, L"Win+");
-    lstrcatW(g_hotkeyText, label);
+    *outMods = mods;
+    *outVk = vk;
     return TRUE;
+}
+
+/* Saved hotkey (HKCU\Software\SSMatic\Hotkey) */
+static BOOL LoadSavedHotkey(WCHAR *buf, DWORD chars)
+{
+    DWORD type, size = chars * sizeof(WCHAR);
+    HKEY k;
+    LSTATUS r;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, CFG_KEY, 0, KEY_QUERY_VALUE, &k)) return FALSE;
+    r = RegQueryValueExW(k, L"Hotkey", NULL, &type, (BYTE *)buf, &size);
+    RegCloseKey(k);
+    if (r || type != REG_SZ || size < sizeof(WCHAR)) return FALSE;
+    buf[chars - 1] = 0;
+    return TRUE;
+}
+
+static void SaveHotkey(void)
+{
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, CFG_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL))
+        return;
+    RegSetValueExW(k, L"Hotkey", 0, REG_SZ, (const BYTE *)g_hotkeyText,
+                   (DWORD)(lstrlenW(g_hotkeyText) + 1) * sizeof(WCHAR));
+    RegCloseKey(k);
 }
 
 static const WCHAR *GetArgs(void)
@@ -206,9 +250,9 @@ static void SetStartup(BOOL on)
     if (RegCreateKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL))
         return;
     if (on) {
-        WCHAR path[MAX_PATH], cmd[MAX_PATH + 80];
+        WCHAR path[MAX_PATH], cmd[MAX_PATH + 8];
         GetModuleFileNameW(NULL, path, MAX_PATH);
-        wsprintfW(cmd, L"\"%s\" %s", path, g_hotkeyText);
+        wsprintfW(cmd, L"\"%s\"", path);
         RegSetValueExW(k, APP_NAME, 0, REG_SZ, (const BYTE *)cmd,
                        (DWORD)(lstrlenW(cmd) + 1) * sizeof(WCHAR));
     } else {
@@ -559,6 +603,7 @@ static void ShowTrayMenu(void)
     AppendMenuW(m, MF_STRING | MF_GRAYED, 0, title);
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, CMD_CAPTURE, TXT(L"Take screenshot", L"Ekran g\x00F6r\x00FCnt\x00FCs\x00FC al"));
+    AppendMenuW(m, MF_STRING, CMD_SETTINGS, TXT(L"Settings\x2026", L"Ayarlar\x2026"));
     AppendMenuW(m, MF_STRING | (StartupEnabled() ? MF_CHECKED : 0), CMD_STARTUP,
                 TXT(L"Start with Windows", L"Windows ile ba\x015Flat"));
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
@@ -569,6 +614,210 @@ static void ShowTrayMenu(void)
     TrackPopupMenu(m, TPM_RIGHTBUTTON, pt.x, pt.y, 0, g_main, NULL);
     PostMessageW(g_main, WM_NULL, 0, 0);
     DestroyMenu(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Settings window                                                     */
+/* ------------------------------------------------------------------ */
+static HWND    s_dlg;
+static UINT    s_mods, s_vk;              /* hotkey being edited */
+static WNDPROC s_boxProc;
+
+static void SetCurrentHotkey(UINT mods, UINT vk)
+{
+    g_mods = mods;
+    g_vk = vk;
+    HotkeyText(mods, vk, g_hotkeyText);
+}
+
+static UINT CurrentMods(void)
+{
+    UINT m = 0;
+    if (GetKeyState(VK_CONTROL) < 0) m |= MOD_CONTROL;
+    if (GetKeyState(VK_MENU) < 0)    m |= MOD_ALT;
+    if (GetKeyState(VK_SHIFT) < 0)   m |= MOD_SHIFT;
+    if (GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0) m |= MOD_WIN;
+    return m;
+}
+
+static BOOL IsModifierKey(UINT vk)
+{
+    switch (vk) {
+    case VK_SHIFT: case VK_CONTROL: case VK_MENU:
+    case VK_LSHIFT: case VK_RSHIFT: case VK_LCONTROL: case VK_RCONTROL:
+    case VK_LMENU: case VK_RMENU: case VK_LWIN: case VK_RWIN:
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* Keys that would break normal typing if grabbed without a modifier. */
+static BOOL NeedsModifier(UINT vk)
+{
+    return !(vk == VK_SNAPSHOT || vk == VK_PAUSE || vk == VK_SCROLL ||
+             (vk >= VK_F1 && vk <= VK_F24));
+}
+
+static void SetHint(const WCHAR *text)
+{
+    SetDlgItemTextW(s_dlg, IDC_HINT, text);
+}
+
+#define HINT_DEFAULT TXT(L"Click the box, then press the new key combination.", \
+                         L"Kutuya t\x0131klay\x0131p yeni tu\x015F kombinasyonuna bas\x0131n.")
+
+static void ShowPending(HWND box)
+{
+    WCHAR t[64];
+    HotkeyText(s_mods, s_vk, t);
+    SetWindowTextW(box, t);
+}
+
+/* The hotkey box: a push button that records the next key combination. */
+static LRESULT CALLBACK HotkeyBoxProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_GETDLGCODE: {
+        MSG *m = (MSG *)lp;
+        if (m && m->message == WM_KEYDOWN && m->wParam == VK_TAB &&
+            !(CurrentMods() & (MOD_CONTROL | MOD_ALT | MOD_WIN)))
+            break;                              /* keep Tab navigation */
+        return DLGC_WANTALLKEYS | CallWindowProcW(s_boxProc, h, msg, wp, lp);
+    }
+
+    case WM_KEYDOWN: case WM_SYSKEYDOWN:
+    case WM_KEYUP:   case WM_SYSKEYUP: {
+        UINT vk = (UINT)wp, mods = CurrentMods();
+        BOOL down = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN);
+        WCHAR tmp[64];
+
+        if (IsModifierKey(vk)) {                /* live preview: "Ctrl+Shift+..." */
+            if (mods) {
+                HotkeyText(mods, 0, tmp);
+                lstrcatW(tmp, L"\x2026");
+                SetWindowTextW(h, tmp);
+            } else {
+                ShowPending(h);
+            }
+            return 0;
+        }
+        /* PrintScreen only sends key-up; everything else is taken on key-down */
+        if (down == (vk == VK_SNAPSHOT)) return 0;
+
+        if (!mods && vk == VK_ESCAPE) { PostMessageW(s_dlg, WM_COMMAND, IDCANCEL, 0); return 0; }
+        if (!mods && vk == VK_RETURN) { PostMessageW(s_dlg, WM_COMMAND, IDOK, 0); return 0; }
+
+        if (!KeyLabel(vk, tmp)) {
+            SetHint(TXT(L"This key is not supported.", L"Bu tu\x015F desteklenmiyor."));
+            ShowPending(h);
+            return 0;
+        }
+        if (!mods && NeedsModifier(vk)) {
+            SetHint(TXT(L"Add Ctrl, Alt, Shift or Win to this key.",
+                        L"Bu tu\x015F" L"a Ctrl, Alt, Shift veya Win ekleyin."));
+            ShowPending(h);
+            return 0;
+        }
+        s_mods = mods;
+        s_vk = vk;
+        ShowPending(h);
+        SetHint(HINT_DEFAULT);
+        return 0;
+    }
+
+    case WM_CHAR:
+    case WM_SYSCHAR:
+        return 0;                               /* no beeps, no button clicks */
+    }
+    return CallWindowProcW(s_boxProc, h, msg, wp, lp);
+}
+
+static INT_PTR CALLBACK SettingsProc(HWND d, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_INITDIALOG: {
+        HWND box = GetDlgItem(d, IDC_HOTKEY);
+        s_dlg = d;
+        SetWindowTextW(d, TXT(L"SSMatic \x2014 Settings", L"SSMatic \x2014 Ayarlar"));
+        SetDlgItemTextW(d, IDC_LBL_HOTKEY, TXT(L"Screenshot hotkey:",
+                        L"Ekran g\x00F6r\x00FCnt\x00FCs\x00FC k\x0131sayolu:"));
+        SetDlgItemTextW(d, IDC_RESET, TXT(L"Default", L"Varsay\x0131lan"));
+        SetDlgItemTextW(d, IDC_STARTUP, TXT(L"Start with Windows", L"Windows ile ba\x015Flat"));
+        SetDlgItemTextW(d, IDC_GROUP, TXT(L"On the selection screen", L"Se\x00E7im ekran\x0131nda"));
+        SetDlgItemTextW(d, IDC_KEYS, TXT(
+            L"Left click + drag\nEnter\nRight click / Esc\nTray icon click",
+            L"Sol t\x0131k + s\x00FCr\x00FCkle\nEnter\nSa\x011F t\x0131k / Esc\nTepsi simgesine t\x0131k"));
+        SetDlgItemTextW(d, IDC_ACTIONS, TXT(
+            L"select and copy\ncopy the whole monitor\ncancel\ntake a screenshot",
+            L"se\x00E7 ve kopyala\nt\x00FCm monit\x00F6r\x00FC kopyala\niptal\nekran g\x00F6r\x00FCnt\x00FCs\x00FC al"));
+        SetDlgItemTextW(d, IDOK, TXT(L"OK", L"Tamam"));
+        SetDlgItemTextW(d, IDCANCEL, TXT(L"Cancel", L"\x0130ptal"));
+        SetHint(HINT_DEFAULT);
+        CheckDlgButton(d, IDC_STARTUP, StartupEnabled() ? BST_CHECKED : BST_UNCHECKED);
+        SendMessageW(d, WM_SETICON, ICON_SMALL, (LPARAM)g_icon);
+        SendMessageW(d, WM_SETICON, ICON_BIG, (LPARAM)LoadIconW(g_inst, MAKEINTRESOURCEW(IDI_APP)));
+
+        s_mods = g_mods;
+        s_vk = g_vk;
+        ShowPending(box);
+        s_boxProc = (WNDPROC)SetWindowLongPtrW(box, GWLP_WNDPROC, (LONG_PTR)HotkeyBoxProc);
+        SetForegroundWindow(d);
+        SetFocus(box);
+        return FALSE;
+    }
+
+    case WM_COMMAND:
+        switch (LOWORD(wp)) {
+        case IDC_RESET:
+            ParseHotkey(DEFAULT_HOTKEY, &s_mods, &s_vk);
+            ShowPending(GetDlgItem(d, IDC_HOTKEY));
+            SetHint(HINT_DEFAULT);
+            return TRUE;
+
+        case IDOK: {
+            BOOL startup = IsDlgButtonChecked(d, IDC_STARTUP) == BST_CHECKED;
+            /* the old hotkey is unregistered while this window is open */
+            if (!RegisterHotKey(g_main, HOTKEY_ID, s_mods | MOD_NOREPEAT, s_vk)) {
+                SetHint(TXT(L"This hotkey is used by another program. Pick another one.",
+                            L"Bu k\x0131sayol ba\x015Fka bir programda kullan\x0131l\x0131yor. Ba\x015Fka birini se\x00E7in."));
+                MessageBeep(MB_ICONWARNING);
+                SetFocus(GetDlgItem(d, IDC_HOTKEY));
+                return TRUE;
+            }
+            g_registered = TRUE;
+            SetCurrentHotkey(s_mods, s_vk);
+            SaveHotkey();
+            if (startup != StartupEnabled()) SetStartup(startup);
+            EndDialog(d, IDOK);
+            return TRUE;
+        }
+
+        case IDCANCEL:
+            EndDialog(d, IDCANCEL);
+            return TRUE;
+        }
+        break;
+    }
+    return FALSE;
+}
+
+static void OpenSettings(void)
+{
+    if (s_dlg) {
+        SetForegroundWindow(s_dlg);
+        return;
+    }
+    /* free the hotkey so it can be pressed inside the hotkey box */
+    if (g_registered) {
+        UnregisterHotKey(g_main, HOTKEY_ID);
+        g_registered = FALSE;
+    }
+    DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), NULL, SettingsProc, 0);
+    s_dlg = NULL;
+    if (!g_registered)
+        g_registered = RegisterHotKey(g_main, HOTKEY_ID, g_mods | MOD_NOREPEAT, g_vk);
+    Tray(NIM_MODIFY);
+    SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
 }
 
 static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -586,8 +835,9 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_COMMAND:
         switch (LOWORD(wp)) {
-        case CMD_CAPTURE: SetTimer(hwnd, TIMER_CAPTURE, 250, NULL); break; /* let the menu fade out */
-        case CMD_STARTUP: SetStartup(!StartupEnabled()); break;
+        case CMD_CAPTURE:  SetTimer(hwnd, TIMER_CAPTURE, 250, NULL); break; /* let the menu fade out */
+        case CMD_SETTINGS: OpenSettings(); break;
+        case CMD_STARTUP:  SetStartup(!StartupEnabled()); break;
         case CMD_EXIT:    DestroyWindow(hwnd); break;
         }
         return 0;
@@ -600,7 +850,8 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_DESTROY:
         EndCapture();
         Tray(NIM_DELETE);
-        UnregisterHotKey(hwnd, HOTKEY_ID);
+        if (g_registered) UnregisterHotKey(hwnd, HOTKEY_ID);
+        g_registered = FALSE;
         PostQuitMessage(0);
         return 0;
     }
@@ -620,6 +871,7 @@ void WINAPI entry(void)
     MSG m;
     HDC dc;
     int dpi;
+    UINT mods = 0, vk = 0;
     const WCHAR *args;
 
     g_inst = GetModuleHandleW(NULL);
@@ -638,8 +890,13 @@ void WINAPI entry(void)
         ExitProcess(0);
     }
 
+    /* hotkey: command line > saved setting > PrintScreen */
     args = GetArgs();
-    if (!ParseHotkey(*args ? args : L"PrintScreen")) {
+    if (!*args) {
+        WCHAR saved[64];
+        if (!LoadSavedHotkey(saved, ARRAYSIZE(saved)) || !ParseHotkey(saved, &mods, &vk))
+            ParseHotkey(DEFAULT_HOTKEY, &mods, &vk);
+    } else if (!ParseHotkey(args, &mods, &vk)) {
         WCHAR msg[512];
         wsprintfW(msg, TXT(
             L"Invalid hotkey: \"%.60s\"\n\n"
@@ -653,6 +910,7 @@ void WINAPI entry(void)
         MessageBoxW(NULL, msg, APP_NAME, MB_ICONWARNING);
         ExitProcess(1);
     }
+    SetCurrentHotkey(mods, vk);
 
     dc = GetDC(NULL);
     dpi = GetDeviceCaps(dc, LOGPIXELSY);
@@ -682,13 +940,15 @@ void WINAPI entry(void)
                              NULL, NULL, g_inst, NULL);
     g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
 
-    if (!RegisterHotKey(g_main, HOTKEY_ID, g_mods | MOD_NOREPEAT, g_vk)) {
+    Tray(NIM_ADD);
+    g_registered = RegisterHotKey(g_main, HOTKEY_ID, g_mods | MOD_NOREPEAT, g_vk);
+    if (!g_registered) {
         WCHAR msg[768];
         wsprintfW(msg, TXT(
             L"The hotkey %s is already used by another program.\n\n"
-            L"Start SSMatic with a different hotkey, for example:\n  ssmatic.exe ctrl+shift+s%s",
+            L"Pick another one in the settings window that opens next.%s",
             L"%s k\x0131sayolu ba\x015Fka bir program taraf\x0131ndan kullan\x0131l\x0131yor.\n\n"
-            L"SSMatic'i farkl\x0131 bir k\x0131sayolla ba\x015Flat\x0131n, \x00F6rne\x011Fin:\n  ssmatic.exe ctrl+shift+s%s"),
+            L"Birazdan a\x00E7\x0131lacak ayarlar penceresinden ba\x015Fka bir k\x0131sayol se\x00E7in.%s"),
             g_hotkeyText,
             g_vk != VK_SNAPSHOT ? L"" : TXT(
                 L"\n\nTip: Windows may be using PrintScreen for its own Snipping Tool. "
@@ -700,10 +960,9 @@ void WINAPI entry(void)
                 L"se\x00E7" L"ene\x011F" L"ini kapat\x0131n; OneDrive ve di\x011F" L"er ekran g\x00F6r\x00FCnt\x00FCs\x00FC "
                 L"ara\x00E7lar\x0131n\x0131 da kontrol edin."));
         MessageBoxW(NULL, msg, APP_NAME, MB_ICONWARNING);
-        ExitProcess(1);
+        OpenSettings();
     }
 
-    Tray(NIM_ADD);
     SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
 
     while (GetMessageW(&m, NULL, 0, 0) > 0) {

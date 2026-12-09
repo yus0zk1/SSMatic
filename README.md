@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <b>~36 KB</b> exe · boşta <b>~1 MB</b> RAM · C runtime yok · kurulum yok · bağımlılık yok
+  <b>~40 KB</b> exe · boşta <b>~1 MB</b> RAM · C runtime yok · kurulum yok · bağımlılık yok
 </p>
 
 ---
@@ -19,12 +19,12 @@
 
 ## Özellikler
 
-- **Tek kısayol**: varsayılan `PrintScreen`, istediğin kombinasyonla değiştirilebilir.
+- **Tek kısayol**: varsayılan `PrintScreen`, küçük **Ayarlar** penceresinden istediğin kombinasyonla değiştirilebilir.
 - **Bölge seçimi**: ekran donar, sürükleyerek alanı seç, bırakınca görüntü **panoya** kopyalanır.
 - **Çoklu monitör** ve **yüksek DPI** (Per-Monitor V2) desteği, piksel piksel doğru yakalama.
 - Seçim sırasında canlı **genişlik × yükseklik** göstergesi.
 - `Enter` → imlecin bulunduğu monitörün tamamını kopyalar.
-- Sistem tepsisi simgesi: sol tık = ekran görüntüsü, sağ tık = menü (Windows ile başlat / Çıkış).
+- Sistem tepsisi simgesi: sol tık = ekran görüntüsü, sağ tık = menü (Ayarlar / Windows ile başlat / Çıkış).
 - Tek örnek çalışır; exe'yi tekrar çalıştırmak çalışan örnekte yakalamayı başlatır
   (masaüstü kısayoluna veya fare tuşuna atamak için ideal).
 - Türkçe / İngilizce arayüz (sistem diline göre otomatik).
@@ -40,22 +40,26 @@
 | `Enter`                  | İmlecin olduğu monitörün tamamını kopyala |
 | Sağ tık                  | Seçimi iptal et (ikinci sağ tık: çık)   |
 | `Esc`                    | Vazgeç                                  |
+| Tepsi simgesine sol tık  | Ekran görüntüsü al                      |
 
-### Farklı kısayol
+### Kısayolu değiştirme
 
-Kısayolu komut satırı argümanı olarak ver:
+Tepsi simgesine sağ tıkla → **Ayarlar…**. Kutuya tıkla, yeni tuş kombinasyonuna bas, **Tamam**.
+Seçimin kaydedilir (`HKCU\Software\SSMatic`) ve bir sonraki açılışta da geçerli olur.
+**Varsayılan** düğmesi `PrintScreen`'e geri döner. Kısayol başka bir programda kullanılıyorsa pencere bunu söyler.
+
+<p align="center"><img src="docs/settings.png" width="414" alt="Ayarlar penceresi"></p>
+
+Desteklenen değiştiriciler: `Ctrl`, `Alt`, `Shift`, `Win`.
+Tuşlar: `A`–`Z`, `0`–`9`, `F1`–`F24`, `PrintScreen`, `Pause`, `ScrollLock`, `Insert`, `Delete`,
+`Home`, `End`, `PageUp`, `PageDown`, `Space`, `Tab`, ok tuşları.
+Harf/rakam gibi yazı yazarken kullanılan tuşlar en az bir değiştiriciyle birlikte seçilmelidir.
+
+Kısayolu tek seferlik komut satırından da verebilirsin (kayıtlı ayarı geçersiz kılar):
 
 ```
 ssmatic.exe ctrl+shift+s
-ssmatic.exe alt+f1
-ssmatic.exe win+shift+a
 ```
-
-Desteklenen değiştiriciler: `ctrl`, `alt`, `shift`, `win`.
-Tuşlar: `A`–`Z`, `0`–`9`, `F1`–`F24`, `PrintScreen`, `Pause`, `ScrollLock`, `Insert`, `Delete`,
-`Home`, `End`, `PageUp`, `PageDown`, `Space`, `Tab`, ok tuşları.
-
-Tepsi menüsündeki **Windows ile başlat** seçeneği, seçtiğin kısayolu da kaydeder.
 
 > **PrintScreen çalışmıyorsa:** Windows 11'de PrintScreen tuşu varsayılan olarak Ekran Alıntısı Aracı'nı açar.
 > *Ayarlar → Erişilebilirlik → Klavye → "Ekran alıntısını açmak için Print Screen tuşunu kullan"*
@@ -87,8 +91,9 @@ build.bat
 **SSMatic** is a tiny region-screenshot tool for Windows: press the hotkey, drag a rectangle,
 and the image is on your clipboard.
 
-- ~36 KB executable, ~1 MB RAM while idle, no C runtime, no installer, no dependencies.
-- Default hotkey `PrintScreen`; pass another one as an argument, e.g. `ssmatic.exe ctrl+shift+s`.
+- ~40 KB executable, ~1 MB RAM while idle, no C runtime, no installer, no dependencies.
+- Default hotkey `PrintScreen`; change it in the tiny **Settings** window (tray icon → right click),
+  or pass one as an argument, e.g. `ssmatic.exe ctrl+shift+s`.
 - Multi-monitor and Per-Monitor-V2 high-DPI aware; live size indicator while selecting.
 - `Enter` copies the whole monitor under the cursor, `Esc` / right click cancels.
 - Tray icon: left click to capture, right click for *Start with Windows* and *Exit*.
