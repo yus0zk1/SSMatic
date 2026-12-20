@@ -8,3 +8,6 @@
 #define IDC_GROUP       1006
 #define IDC_KEYS        1007
 #define IDC_ACTIONS     1008
+#define IDC_SAVE_ON     1009
+#define IDC_SAVE_HOTKEY 1010
+#define IDC_SAVE_RESET  1011

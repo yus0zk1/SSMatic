@@ -2,6 +2,7 @@
  * SSMatic - a tiny region screenshot tool for Windows.
  *
  * Press the hotkey, drag a rectangle, and the image is on the clipboard.
+ * An optional second hotkey saves that image through the Windows "Save as" dialog.
  * Pure Win32, no C runtime, no dependencies.
  *
  * Copyright (c) 2026 yusozki - MIT License
@@ -13,7 +14,9 @@
 #define _WIN32_WINNT 0x0A00
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <commdlg.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include "../res/resource.h"
 
 #define APP_NAME          L"SSMatic"
@@ -21,11 +24,9 @@
 #define OVERLAY_CLASS     L"SSMatic.Overlay"
 #define WM_TRAY           (WM_APP + 1)
 #define WM_REMOTE_CAPTURE (WM_APP + 2)
-#define HOTKEY_ID         1
 #define TIMER_CAPTURE     1
-#define DEFAULT_HOTKEY    L"PrintScreen"
 
-enum { CMD_CAPTURE = 100, CMD_SETTINGS, CMD_STARTUP, CMD_EXIT };
+enum { CMD_CAPTURE = 100, CMD_SETTINGS, CMD_STARTUP, CMD_EXIT, CMD_SAVE };
 
 static const WCHAR RUN_KEY[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 static const WCHAR CFG_KEY[] = L"Software\\SSMatic";
@@ -62,9 +63,6 @@ static HWND      g_main, g_overlay;
 static HICON     g_icon;
 static UINT      g_taskbarCreated;
 static BOOL      g_tr;                  /* Turkish UI */
-static UINT      g_mods, g_vk;
-static BOOL      g_registered;          /* hotkey currently registered */
-static WCHAR     g_hotkeyText[64];
 
 static HFONT     g_font;
 static HBRUSH    g_accent, g_labelBg;
@@ -80,6 +78,15 @@ static POINT     g_anchor, g_cur;
 static RECT      g_decor;
 
 #define TXT(en, tr) (g_tr ? (tr) : (en))
+
+/* Global hotkeys; the index + 1 is the RegisterHotKey id. */
+enum { HK_CAPTURE, HK_SAVE, HK_COUNT };
+typedef struct {
+    UINT  mods, vk;                     /* vk == 0: turned off */
+    BOOL  registered;
+    WCHAR text[64];
+} Hotkey;
+static Hotkey    g_hk[HK_COUNT];
 
 /* ------------------------------------------------------------------ */
 /* Hotkey parsing: "printscreen", "ctrl+shift+s", "alt+f1", ...        */
@@ -193,28 +200,68 @@ static BOOL ParseHotkey(const WCHAR *spec, UINT *outMods, UINT *outVk)
     return TRUE;
 }
 
-/* Saved hotkey (HKCU\Software\SSMatic\Hotkey) */
-static BOOL LoadSavedHotkey(WCHAR *buf, DWORD chars)
+/* Saved hotkeys (HKCU\Software\SSMatic); an empty string means "off". */
+static const WCHAR *const HK_VALUE[HK_COUNT]   = { L"Hotkey", L"SaveHotkey" };
+static const WCHAR *const HK_DEFAULT[HK_COUNT] = { L"PrintScreen", L"Ctrl+PrintScreen" };
+
+static void SetHotkey(int i, UINT mods, UINT vk)
 {
-    DWORD type, size = chars * sizeof(WCHAR);
-    HKEY k;
-    LSTATUS r;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, CFG_KEY, 0, KEY_QUERY_VALUE, &k)) return FALSE;
-    r = RegQueryValueExW(k, L"Hotkey", NULL, &type, (BYTE *)buf, &size);
-    RegCloseKey(k);
-    if (r || type != REG_SZ || size < sizeof(WCHAR)) return FALSE;
-    buf[chars - 1] = 0;
-    return TRUE;
+    g_hk[i].mods = mods;
+    g_hk[i].vk = vk;
+    HotkeyText(mods, vk, g_hk[i].text);
 }
 
-static void SaveHotkey(void)
+static void LoadHotkey(int i)
 {
+    WCHAR buf[64];
+    DWORD type = 0, size = sizeof(buf) - sizeof(WCHAR);
+    UINT mods = 0, vk = 0;
+    LSTATUS r = ERROR_FILE_NOT_FOUND;
+    HKEY k;
+
+    memset(buf, 0, sizeof(buf));
+    if (!RegOpenKeyExW(HKEY_CURRENT_USER, CFG_KEY, 0, KEY_QUERY_VALUE, &k)) {
+        r = RegQueryValueExW(k, HK_VALUE[i], NULL, &type, (BYTE *)buf, &size);
+        RegCloseKey(k);
+    }
+    if (r == ERROR_SUCCESS && type == REG_SZ) {
+        if (i == HK_SAVE && !buf[0]) { SetHotkey(i, 0, 0); return; }
+        if (ParseHotkey(buf, &mods, &vk)) { SetHotkey(i, mods, vk); return; }
+    }
+    ParseHotkey(HK_DEFAULT[i], &mods, &vk);
+    SetHotkey(i, mods, vk);
+}
+
+static void StoreHotkey(int i)
+{
+    const WCHAR *t = g_hk[i].vk ? g_hk[i].text : L"";
     HKEY k;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, CFG_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL))
         return;
-    RegSetValueExW(k, L"Hotkey", 0, REG_SZ, (const BYTE *)g_hotkeyText,
-                   (DWORD)(lstrlenW(g_hotkeyText) + 1) * sizeof(WCHAR));
+    RegSetValueExW(k, HK_VALUE[i], 0, REG_SZ, (const BYTE *)t,
+                   (DWORD)(lstrlenW(t) + 1) * sizeof(WCHAR));
     RegCloseKey(k);
+}
+
+static void UnregisterHotkeys(void)
+{
+    int i;
+    for (i = 0; i < HK_COUNT; i++) {
+        if (g_hk[i].registered) UnregisterHotKey(g_main, i + 1);
+        g_hk[i].registered = FALSE;
+    }
+}
+
+/* Returns the index of the first hotkey that is taken, or -1. */
+static int RegisterHotkeys(void)
+{
+    int i, failed = -1;
+    for (i = 0; i < HK_COUNT; i++) {
+        if (!g_hk[i].vk || g_hk[i].registered) continue;
+        g_hk[i].registered = RegisterHotKey(g_main, i + 1, g_hk[i].mods | MOD_NOREPEAT, g_hk[i].vk);
+        if (!g_hk[i].registered && failed < 0) failed = i;
+    }
+    return failed;
 }
 
 static const WCHAR *GetArgs(void)
@@ -577,6 +624,120 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 /* ------------------------------------------------------------------ */
+/* "Save as" - runs as a short-lived second process (ssmatic --save),   */
+/* so the file dialog and the image encoder never stay in memory.       */
+/* ------------------------------------------------------------------ */
+#define SAVE_TITLE TXT(L"SSMatic \x2014 Save As", L"SSMatic \x2014 Farkl\x0131 Kaydet")
+
+typedef struct { UINT32 version; void *debug; BOOL noThread, noCodecs; } GpStartup;
+typedef struct { UINT count; GUID guid; ULONG values, type; void *value; } GpParams;
+typedef int  (WINAPI *GpStartupFn)(ULONG_PTR *, const GpStartup *, void *);
+typedef int  (WINAPI *GpFromHbitmapFn)(HBITMAP, HPALETTE, void **);
+typedef int  (WINAPI *GpSaveFn)(void *, const WCHAR *, const GUID *, const void *);
+typedef BOOL (WINAPI *SaveDialogFn)(OPENFILENAMEW *);
+
+static BOOL ExtIs(const WCHAR *path, const WCHAR *ext)
+{
+    int n = lstrlenW(path) - lstrlenW(ext);
+    return n > 0 && !lstrcmpiW(path + n, ext);
+}
+
+static int RunSaveDialog(void)
+{
+    static WCHAR file[1024];
+    static const GUID quality = { 0x1d5be4b5, 0xfa4a, 0x452d, { 0x9c, 0xdd, 0x5d, 0xb3, 0x51, 0x05, 0xe7, 0xeb } };
+    GUID encoder = { 0x557cf406, 0x1a04, 0x11d3, { 0x9a, 0x73, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e } };
+    WCHAR dir[MAX_PATH];
+    HMODULE gp, dlg;
+    GpStartupFn startup;
+    GpFromHbitmapFn fromHbitmap;
+    GpSaveFn save;
+    SaveDialogFn saveDialog;
+    GpStartup in;
+    GpParams jpeg;
+    ULONG_PTR token;
+    ULONG jpegQuality = 92;
+    OPENFILENAMEW ofn;
+    SYSTEMTIME t;
+    void *image = NULL;
+    int tries;
+
+    CreateMutexW(NULL, FALSE, L"SSMatic.SaveDialog");
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {       /* dialog already open */
+        HWND open = FindWindowW(L"#32770", SAVE_TITLE);
+        if (open) SetForegroundWindow(open);
+        return 0;
+    }
+
+    gp  = LoadLibraryExW(L"gdiplus.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    dlg = LoadLibraryExW(L"comdlg32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!gp || !dlg) return 1;
+    startup     = (GpStartupFn)(void *)GetProcAddress(gp, "GdiplusStartup");
+    fromHbitmap = (GpFromHbitmapFn)(void *)GetProcAddress(gp, "GdipCreateBitmapFromHBITMAP");
+    save        = (GpSaveFn)(void *)GetProcAddress(gp, "GdipSaveImageToFile");
+    saveDialog  = (SaveDialogFn)(void *)GetProcAddress(dlg, "GetSaveFileNameW");
+    if (!startup || !fromHbitmap || !save || !saveDialog) return 1;
+
+    memset(&in, 0, sizeof(in));
+    in.version = 1;
+    if (startup(&token, &in, NULL)) return 1;
+
+    /* take a private copy first: the clipboard may change while the dialog is open */
+    for (tries = 0; tries < 10; tries++) {
+        if (OpenClipboard(NULL)) {
+            HBITMAP bmp = GetClipboardData(CF_BITMAP);
+            if (bmp && fromHbitmap(bmp, NULL, &image)) image = NULL;
+            CloseClipboard();
+            break;
+        }
+        Sleep(20);
+    }
+    if (!image) {
+        MessageBoxW(NULL, TXT(L"There is no image on the clipboard.", L"Panoda g\x00F6r\x00FCnt\x00FC yok."),
+                    APP_NAME, MB_ICONINFORMATION | MB_SETFOREGROUND);
+        return 1;
+    }
+
+    GetLocalTime(&t);
+    wsprintfW(file, L"%s %04d-%02d-%02d %02d%02d%02d",
+              TXT(L"Screenshot", L"Ekran g\x00F6r\x00FCnt\x00FCs\x00FC"),
+              t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    dir[0] = 0;
+    SHGetFolderPathW(NULL, CSIDL_MYPICTURES, NULL, 0, dir);
+
+    memset(&ofn, 0, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.lpstrFilter = L"PNG (*.png)\0*.png\0JPEG (*.jpg)\0*.jpg;*.jpeg\0BMP (*.bmp)\0*.bmp\0";
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = ARRAYSIZE(file);
+    ofn.lpstrInitialDir = dir;                          /* Windows remembers the last folder */
+    ofn.lpstrTitle = SAVE_TITLE;
+    ofn.lpstrDefExt = L"png";
+    ofn.Flags = OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+
+    while (saveDialog(&ofn)) {
+        int format = ofn.nFilterIndex;                  /* 1 = PNG, 2 = JPEG, 3 = BMP */
+        if (ExtIs(file, L".png")) format = 1;
+        else if (ExtIs(file, L".jpg") || ExtIs(file, L".jpeg")) format = 2;
+        else if (ExtIs(file, L".bmp")) format = 3;
+        encoder.Data1 = format == 2 ? 0x557cf401 : format == 3 ? 0x557cf400 : 0x557cf406;
+
+        jpeg.count = 1;
+        jpeg.guid = quality;
+        jpeg.values = 1;
+        jpeg.type = 4;                                  /* EncoderParameterValueTypeLong */
+        jpeg.value = &jpegQuality;
+        if (!save(image, file, &encoder, format == 2 ? &jpeg : NULL)) return 0;
+
+        MessageBoxW(NULL, TXT(L"The file could not be saved. Try another folder or name.",
+                              L"Dosya kaydedilemedi. Ba\x015Fka bir klas\x00F6r veya ad deneyin."),
+                    APP_NAME, MB_ICONWARNING | MB_SETFOREGROUND);
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* Tray icon & main window                                             */
 /* ------------------------------------------------------------------ */
 static void Tray(DWORD op)
@@ -589,8 +750,45 @@ static void Tray(DWORD op)
     nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     nid.uCallbackMessage = WM_TRAY;
     nid.hIcon = g_icon;
-    wsprintfW(nid.szTip, L"SSMatic (%s)", g_hotkeyText);
+    wsprintfW(nid.szTip, L"SSMatic (%s)", g_hk[HK_CAPTURE].text);
     Shell_NotifyIconW(op, &nid);
+}
+
+static void Notify(const WCHAR *text)
+{
+    NOTIFYICONDATAW nid;
+    memset(&nid, 0, sizeof(nid));
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = g_main;
+    nid.uID = 1;
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = NIIF_INFO;
+    lstrcpynW(nid.szInfoTitle, APP_NAME, ARRAYSIZE(nid.szInfoTitle));
+    lstrcpynW(nid.szInfo, text, ARRAYSIZE(nid.szInfo));
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+/* Opens the "Save as" dialog for the image on the clipboard. */
+static void SaveAs(void)
+{
+    WCHAR path[MAX_PATH], cmd[MAX_PATH + 16];
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+
+    if (g_overlay) return;
+    if (!IsClipboardFormatAvailable(CF_BITMAP)) {
+        Notify(TXT(L"There is no image on the clipboard. Take a screenshot first.",
+                   L"Panoda g\x00F6r\x00FCnt\x00FC yok. \x00D6nce ekran g\x00F6r\x00FCnt\x00FCs\x00FC al\x0131n."));
+        return;
+    }
+    GetModuleFileNameW(NULL, path, MAX_PATH);
+    wsprintfW(cmd, L"\"%s\" --save", path);
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    if (!CreateProcessW(path, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return;
+    AllowSetForegroundWindow(pi.dwProcessId);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
 }
 
 static void ShowTrayMenu(void)
@@ -599,10 +797,13 @@ static void ShowTrayMenu(void)
     WCHAR title[96];
     POINT pt;
 
-    wsprintfW(title, L"SSMatic  \x2014  %s", g_hotkeyText);
+    wsprintfW(title, L"SSMatic  \x2014  %s", g_hk[HK_CAPTURE].text);
     AppendMenuW(m, MF_STRING | MF_GRAYED, 0, title);
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, CMD_CAPTURE, TXT(L"Take screenshot", L"Ekran g\x00F6r\x00FCnt\x00FCs\x00FC al"));
+    wsprintfW(title, g_hk[HK_SAVE].vk ? L"%s\t%s" : L"%s",
+              TXT(L"Save as\x2026", L"Farkl\x0131 kaydet\x2026"), g_hk[HK_SAVE].text);
+    AppendMenuW(m, MF_STRING | (IsClipboardFormatAvailable(CF_BITMAP) ? 0 : MF_GRAYED), CMD_SAVE, title);
     AppendMenuW(m, MF_STRING, CMD_SETTINGS, TXT(L"Settings\x2026", L"Ayarlar\x2026"));
     AppendMenuW(m, MF_STRING | (StartupEnabled() ? MF_CHECKED : 0), CMD_STARTUP,
                 TXT(L"Start with Windows", L"Windows ile ba\x015Flat"));
@@ -620,15 +821,9 @@ static void ShowTrayMenu(void)
 /* Settings window                                                     */
 /* ------------------------------------------------------------------ */
 static HWND    s_dlg;
-static UINT    s_mods, s_vk;              /* hotkey being edited */
+static struct { UINT mods, vk; } s_edit[HK_COUNT];      /* hotkeys being edited */
 static WNDPROC s_boxProc;
-
-static void SetCurrentHotkey(UINT mods, UINT vk)
-{
-    g_mods = mods;
-    g_vk = vk;
-    HotkeyText(mods, vk, g_hotkeyText);
-}
+static const int BOX_ID[HK_COUNT] = { IDC_HOTKEY, IDC_SAVE_HOTKEY };
 
 static UINT CurrentMods(void)
 {
@@ -666,16 +861,63 @@ static void SetHint(const WCHAR *text)
 #define HINT_DEFAULT TXT(L"Click the box, then press the new key combination.", \
                          L"Kutuya t\x0131klay\x0131p yeni tu\x015F kombinasyonuna bas\x0131n.")
 
-static void ShowPending(HWND box)
+static void ShowPending(int i)
 {
     WCHAR t[64];
-    HotkeyText(s_mods, s_vk, t);
-    SetWindowTextW(box, t);
+    HotkeyText(s_edit[i].mods, s_edit[i].vk, t);
+    SetDlgItemTextW(s_dlg, BOX_ID[i], t);
+}
+
+static void EnableSaveRow(void)
+{
+    BOOL on = IsDlgButtonChecked(s_dlg, IDC_SAVE_ON) == BST_CHECKED;
+    EnableWindow(GetDlgItem(s_dlg, IDC_SAVE_HOTKEY), on);
+    EnableWindow(GetDlgItem(s_dlg, IDC_SAVE_RESET), on);
+}
+
+static BOOL RejectHotkey(int i, const WCHAR *hint)
+{
+    UnregisterHotkeys();
+    SetHint(hint);
+    MessageBeep(MB_ICONWARNING);
+    SetFocus(GetDlgItem(s_dlg, BOX_ID[i]));
+    return FALSE;
+}
+
+/* Registers and stores the edited hotkeys; on conflict nothing changes. */
+static BOOL ApplySettings(void)
+{
+    Hotkey old[HK_COUNT];
+    int i, failed;
+    BOOL saveOn = IsDlgButtonChecked(s_dlg, IDC_SAVE_ON) == BST_CHECKED;
+
+    if (saveOn && s_edit[HK_CAPTURE].mods == s_edit[HK_SAVE].mods &&
+        s_edit[HK_CAPTURE].vk == s_edit[HK_SAVE].vk)
+        return RejectHotkey(HK_SAVE, TXT(L"The two hotkeys must be different.",
+                                         L"\x0130ki k\x0131sayol birbirinden farkl\x0131 olmal\x0131."));
+
+    for (i = 0; i < HK_COUNT; i++) old[i] = g_hk[i];
+    SetHotkey(HK_CAPTURE, s_edit[HK_CAPTURE].mods, s_edit[HK_CAPTURE].vk);
+    SetHotkey(HK_SAVE, saveOn ? s_edit[HK_SAVE].mods : 0, saveOn ? s_edit[HK_SAVE].vk : 0);
+    failed = RegisterHotkeys();
+    if (failed >= 0) {
+        WCHAR msg[160];
+        wsprintfW(msg, TXT(L"%s is used by another program. Pick another one.",
+                           L"%s ba\x015Fka bir programda kullan\x0131l\x0131yor. Ba\x015Fka birini se\x00E7in."),
+                  g_hk[failed].text);
+        RejectHotkey(failed, msg);
+        for (i = 0; i < HK_COUNT; i++) g_hk[i] = old[i];
+        return FALSE;
+    }
+    for (i = 0; i < HK_COUNT; i++) StoreHotkey(i);
+    return TRUE;
 }
 
 /* The hotkey box: a push button that records the next key combination. */
 static LRESULT CALLBACK HotkeyBoxProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
+    int i = GetDlgCtrlID(h) == IDC_SAVE_HOTKEY ? HK_SAVE : HK_CAPTURE;
+
     switch (msg) {
     case WM_GETDLGCODE: {
         MSG *m = (MSG *)lp;
@@ -697,7 +939,7 @@ static LRESULT CALLBACK HotkeyBoxProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
                 lstrcatW(tmp, L"\x2026");
                 SetWindowTextW(h, tmp);
             } else {
-                ShowPending(h);
+                ShowPending(i);
             }
             return 0;
         }
@@ -709,18 +951,18 @@ static LRESULT CALLBACK HotkeyBoxProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 
         if (!KeyLabel(vk, tmp)) {
             SetHint(TXT(L"This key is not supported.", L"Bu tu\x015F desteklenmiyor."));
-            ShowPending(h);
+            ShowPending(i);
             return 0;
         }
         if (!mods && NeedsModifier(vk)) {
             SetHint(TXT(L"Add Ctrl, Alt, Shift or Win to this key.",
                         L"Bu tu\x015F" L"a Ctrl, Alt, Shift veya Win ekleyin."));
-            ShowPending(h);
+            ShowPending(i);
             return 0;
         }
-        s_mods = mods;
-        s_vk = vk;
-        ShowPending(h);
+        s_edit[i].mods = mods;
+        s_edit[i].vk = vk;
+        ShowPending(i);
         SetHint(HINT_DEFAULT);
         return 0;
     }
@@ -736,12 +978,15 @@ static INT_PTR CALLBACK SettingsProc(HWND d, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_INITDIALOG: {
-        HWND box = GetDlgItem(d, IDC_HOTKEY);
+        int i;
         s_dlg = d;
         SetWindowTextW(d, TXT(L"SSMatic \x2014 Settings", L"SSMatic \x2014 Ayarlar"));
         SetDlgItemTextW(d, IDC_LBL_HOTKEY, TXT(L"Screenshot hotkey:",
                         L"Ekran g\x00F6r\x00FCnt\x00FCs\x00FC k\x0131sayolu:"));
         SetDlgItemTextW(d, IDC_RESET, TXT(L"Default", L"Varsay\x0131lan"));
+        SetDlgItemTextW(d, IDC_SAVE_RESET, TXT(L"Default", L"Varsay\x0131lan"));
+        SetDlgItemTextW(d, IDC_SAVE_ON, TXT(L"Hotkey to save the copied image (Save As):",
+                        L"Kopyalanan g\x00F6r\x00FCnt\x00FCy\x00FC farkl\x0131 kaydetme k\x0131sayolu:"));
         SetDlgItemTextW(d, IDC_STARTUP, TXT(L"Start with Windows", L"Windows ile ba\x015Flat"));
         SetDlgItemTextW(d, IDC_GROUP, TXT(L"On the selection screen", L"Se\x00E7im ekran\x0131nda"));
         SetDlgItemTextW(d, IDC_KEYS, TXT(
@@ -757,36 +1002,42 @@ static INT_PTR CALLBACK SettingsProc(HWND d, UINT msg, WPARAM wp, LPARAM lp)
         SendMessageW(d, WM_SETICON, ICON_SMALL, (LPARAM)g_icon);
         SendMessageW(d, WM_SETICON, ICON_BIG, (LPARAM)LoadIconW(g_inst, MAKEINTRESOURCEW(IDI_APP)));
 
-        s_mods = g_mods;
-        s_vk = g_vk;
-        ShowPending(box);
-        s_boxProc = (WNDPROC)SetWindowLongPtrW(box, GWLP_WNDPROC, (LONG_PTR)HotkeyBoxProc);
+        for (i = 0; i < HK_COUNT; i++) {
+            if (g_hk[i].vk) {
+                s_edit[i].mods = g_hk[i].mods;
+                s_edit[i].vk = g_hk[i].vk;
+            } else {
+                ParseHotkey(HK_DEFAULT[i], &s_edit[i].mods, &s_edit[i].vk);
+            }
+            ShowPending(i);
+            s_boxProc = (WNDPROC)SetWindowLongPtrW(GetDlgItem(d, BOX_ID[i]), GWLP_WNDPROC,
+                                                   (LONG_PTR)HotkeyBoxProc);
+        }
+        CheckDlgButton(d, IDC_SAVE_ON, g_hk[HK_SAVE].vk ? BST_CHECKED : BST_UNCHECKED);
+        EnableSaveRow();
         SetForegroundWindow(d);
-        SetFocus(box);
+        SetFocus(GetDlgItem(d, IDC_HOTKEY));
         return FALSE;
     }
 
     case WM_COMMAND:
         switch (LOWORD(wp)) {
         case IDC_RESET:
-            ParseHotkey(DEFAULT_HOTKEY, &s_mods, &s_vk);
-            ShowPending(GetDlgItem(d, IDC_HOTKEY));
+        case IDC_SAVE_RESET: {
+            int i = LOWORD(wp) == IDC_SAVE_RESET ? HK_SAVE : HK_CAPTURE;
+            ParseHotkey(HK_DEFAULT[i], &s_edit[i].mods, &s_edit[i].vk);
+            ShowPending(i);
             SetHint(HINT_DEFAULT);
+            return TRUE;
+        }
+
+        case IDC_SAVE_ON:
+            EnableSaveRow();
             return TRUE;
 
         case IDOK: {
             BOOL startup = IsDlgButtonChecked(d, IDC_STARTUP) == BST_CHECKED;
-            /* the old hotkey is unregistered while this window is open */
-            if (!RegisterHotKey(g_main, HOTKEY_ID, s_mods | MOD_NOREPEAT, s_vk)) {
-                SetHint(TXT(L"This hotkey is used by another program. Pick another one.",
-                            L"Bu k\x0131sayol ba\x015Fka bir programda kullan\x0131l\x0131yor. Ba\x015Fka birini se\x00E7in."));
-                MessageBeep(MB_ICONWARNING);
-                SetFocus(GetDlgItem(d, IDC_HOTKEY));
-                return TRUE;
-            }
-            g_registered = TRUE;
-            SetCurrentHotkey(s_mods, s_vk);
-            SaveHotkey();
+            if (!ApplySettings()) return TRUE;
             if (startup != StartupEnabled()) SetStartup(startup);
             EndDialog(d, IDOK);
             return TRUE;
@@ -807,15 +1058,10 @@ static void OpenSettings(void)
         SetForegroundWindow(s_dlg);
         return;
     }
-    /* free the hotkey so it can be pressed inside the hotkey box */
-    if (g_registered) {
-        UnregisterHotKey(g_main, HOTKEY_ID);
-        g_registered = FALSE;
-    }
+    UnregisterHotkeys();        /* so they can be pressed inside the hotkey boxes */
     DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), NULL, SettingsProc, 0);
     s_dlg = NULL;
-    if (!g_registered)
-        g_registered = RegisterHotKey(g_main, HOTKEY_ID, g_mods | MOD_NOREPEAT, g_vk);
+    RegisterHotkeys();
     Tray(NIM_MODIFY);
     SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
 }
@@ -824,6 +1070,10 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_HOTKEY:
+        if (wp == HK_SAVE + 1) SaveAs();
+        else StartCapture();
+        return 0;
+
     case WM_REMOTE_CAPTURE:
         StartCapture();
         return 0;
@@ -838,7 +1088,8 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case CMD_CAPTURE:  SetTimer(hwnd, TIMER_CAPTURE, 250, NULL); break; /* let the menu fade out */
         case CMD_SETTINGS: OpenSettings(); break;
         case CMD_STARTUP:  SetStartup(!StartupEnabled()); break;
-        case CMD_EXIT:    DestroyWindow(hwnd); break;
+        case CMD_SAVE:     SaveAs(); break;
+        case CMD_EXIT:     DestroyWindow(hwnd); break;
         }
         return 0;
 
@@ -850,8 +1101,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_DESTROY:
         EndCapture();
         Tray(NIM_DELETE);
-        if (g_registered) UnregisterHotKey(hwnd, HOTKEY_ID);
-        g_registered = FALSE;
+        UnregisterHotkeys();
         PostQuitMessage(0);
         return 0;
     }
@@ -870,12 +1120,15 @@ void WINAPI entry(void)
     WNDCLASSW wc;
     MSG m;
     HDC dc;
-    int dpi;
+    int dpi, failed;
     UINT mods = 0, vk = 0;
     const WCHAR *args;
 
     g_inst = GetModuleHandleW(NULL);
     g_tr = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_TURKISH;
+
+    args = GetArgs();
+    if (StrEq(args, L"--save")) ExitProcess(RunSaveDialog());
 
     /* Already running? Ask that instance to take a screenshot instead. */
     CreateMutexW(NULL, FALSE, L"SSMatic.SingleInstance");
@@ -891,12 +1144,9 @@ void WINAPI entry(void)
     }
 
     /* hotkey: command line > saved setting > PrintScreen */
-    args = GetArgs();
-    if (!*args) {
-        WCHAR saved[64];
-        if (!LoadSavedHotkey(saved, ARRAYSIZE(saved)) || !ParseHotkey(saved, &mods, &vk))
-            ParseHotkey(DEFAULT_HOTKEY, &mods, &vk);
-    } else if (!ParseHotkey(args, &mods, &vk)) {
+    LoadHotkey(HK_CAPTURE);
+    LoadHotkey(HK_SAVE);
+    if (*args && !ParseHotkey(args, &mods, &vk)) {
         WCHAR msg[512];
         wsprintfW(msg, TXT(
             L"Invalid hotkey: \"%.60s\"\n\n"
@@ -910,7 +1160,7 @@ void WINAPI entry(void)
         MessageBoxW(NULL, msg, APP_NAME, MB_ICONWARNING);
         ExitProcess(1);
     }
-    SetCurrentHotkey(mods, vk);
+    if (*args) SetHotkey(HK_CAPTURE, mods, vk);
 
     dc = GetDC(NULL);
     dpi = GetDeviceCaps(dc, LOGPIXELSY);
@@ -941,16 +1191,22 @@ void WINAPI entry(void)
     g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
 
     Tray(NIM_ADD);
-    g_registered = RegisterHotKey(g_main, HOTKEY_ID, g_mods | MOD_NOREPEAT, g_vk);
-    if (!g_registered) {
+    failed = RegisterHotkeys();
+    if (failed == HK_SAVE) {
+        WCHAR msg[200];
+        wsprintfW(msg, TXT(L"The save hotkey %s is used by another program. You can change it in Settings.",
+                           L"Kaydetme k\x0131sayolu %s ba\x015Fka bir programda kullan\x0131l\x0131yor. Ayarlar'dan de\x011Fi\x015Ftirebilirsiniz."),
+                  g_hk[HK_SAVE].text);
+        Notify(msg);
+    } else if (failed == HK_CAPTURE) {
         WCHAR msg[768];
         wsprintfW(msg, TXT(
             L"The hotkey %s is already used by another program.\n\n"
             L"Pick another one in the settings window that opens next.%s",
             L"%s k\x0131sayolu ba\x015Fka bir program taraf\x0131ndan kullan\x0131l\x0131yor.\n\n"
             L"Birazdan a\x00E7\x0131lacak ayarlar penceresinden ba\x015Fka bir k\x0131sayol se\x00E7in.%s"),
-            g_hotkeyText,
-            g_vk != VK_SNAPSHOT ? L"" : TXT(
+            g_hk[HK_CAPTURE].text,
+            g_hk[HK_CAPTURE].vk != VK_SNAPSHOT ? L"" : TXT(
                 L"\n\nTip: Windows may be using PrintScreen for its own Snipping Tool. "
                 L"Turn off \"Use the Print screen key to open screen capture\" in "
                 L"Settings > Accessibility > Keyboard, and check OneDrive / other screenshot tools.",

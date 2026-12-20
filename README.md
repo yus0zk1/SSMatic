@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <b>~40 KB</b> exe · boşta <b>~1 MB</b> RAM · C runtime yok · kurulum yok · bağımlılık yok
+  <b>~48 KB</b> exe · boşta <b>~1 MB</b> RAM · C runtime yok · kurulum yok · bağımlılık yok
 </p>
 
 ---
@@ -20,6 +20,8 @@
 ## Özellikler
 
 - **Tek kısayol**: varsayılan `PrintScreen`, küçük **Ayarlar** penceresinden istediğin kombinasyonla değiştirilebilir.
+- **Farklı Kaydet kısayolu** (isteğe bağlı): kopyaladıktan sonra `Ctrl+PrintScreen` ile Windows'un Farklı Kaydet
+  penceresi açılır; PNG, JPEG veya BMP olarak kaydedersin. Kısayol değiştirilebilir ya da tamamen kapatılabilir.
 - **Bölge seçimi**: ekran donar, sürükleyerek alanı seç, bırakınca görüntü **panoya** kopyalanır.
 - **Çoklu monitör** ve **yüksek DPI** (Per-Monitor V2) desteği, piksel piksel doğru yakalama.
 - Seçim sırasında canlı **genişlik × yükseklik** göstergesi.
@@ -41,14 +43,21 @@
 | Sağ tık                  | Seçimi iptal et (ikinci sağ tık: çık)   |
 | `Esc`                    | Vazgeç                                  |
 | Tepsi simgesine sol tık  | Ekran görüntüsü al                      |
+| `Ctrl+PrintScreen`       | Panodaki görüntüyü farklı kaydet (değiştirilebilir) |
 
-### Kısayolu değiştirme
+### Dosyaya kaydetme
+
+Görüntü panoya kopyalandıktan sonra `Ctrl+PrintScreen`'e bas (veya tepsi menüsü → **Farklı kaydet…**).
+Panodaki görüntü kaydedilir; araya başka bir şey kopyaladıysan kaydedilecek görüntü kalmaz.
+Pencere ayrı ve kısa ömürlü bir süreçte açılır, bu yüzden boştaki bellek kullanımı değişmez.
+
+### Kısayolları değiştirme
 
 Tepsi simgesine sağ tıkla → **Ayarlar…**. Kutuya tıkla, yeni tuş kombinasyonuna bas, **Tamam**.
 Seçimin kaydedilir (`HKCU\Software\SSMatic`) ve bir sonraki açılışta da geçerli olur.
-**Varsayılan** düğmesi `PrintScreen`'e geri döner. Kısayol başka bir programda kullanılıyorsa pencere bunu söyler.
+**Varsayılan** düğmesi ilk kısayola geri döner. Farklı kaydetme kısayolunu istemiyorsan kutusunun işaretini kaldır. Kısayol başka bir programda kullanılıyorsa pencere bunu söyler.
 
-<p align="center"><img src="docs/settings.png" width="414" alt="Ayarlar penceresi"></p>
+<p align="center"><img src="docs/settings.png" width="412" alt="Ayarlar penceresi"></p>
 
 Desteklenen değiştiriciler: `Ctrl`, `Alt`, `Shift`, `Win`.
 Tuşlar: `A`–`Z`, `0`–`9`, `F1`–`F24`, `PrintScreen`, `Pause`, `ScrollLock`, `Insert`, `Delete`,
@@ -68,7 +77,7 @@ ssmatic.exe ctrl+shift+s
 ## Neden bu kadar hafif?
 
 - Saf **Win32 C**; C runtime (CRT) bile bağlanmıyor. Yalnızca Windows'un kendi DLL'leri kullanılıyor
-  (`kernel32`, `user32`, `gdi32`, `shell32`, `advapi32`).
+  (`kernel32`, `user32`, `gdi32`, `shell32`, `advapi32`; yalnızca dosyaya kaydederken `comdlg32` ve `gdiplus`).
 - Boşta tek yaptığı şey `RegisterHotKey` ile kısayolu beklemek — sıfır CPU, hook yok, polling yok.
 - Ekran yalnızca kısayola basıldığında yakalanır; iş bitince tüm tamponlar serbest bırakılır ve
   çalışma kümesi sisteme geri verilir.
@@ -91,9 +100,11 @@ build.bat
 **SSMatic** is a tiny region-screenshot tool for Windows: press the hotkey, drag a rectangle,
 and the image is on your clipboard.
 
-- ~40 KB executable, ~1 MB RAM while idle, no C runtime, no installer, no dependencies.
+- ~48 KB executable, ~1 MB RAM while idle, no C runtime, no installer, no dependencies.
 - Default hotkey `PrintScreen`; change it in the tiny **Settings** window (tray icon → right click),
   or pass one as an argument, e.g. `ssmatic.exe ctrl+shift+s`.
+- Optional second hotkey (`Ctrl+PrintScreen`, changeable, can be turned off) opens the Windows *Save As* dialog
+  for the copied image: PNG, JPEG or BMP.
 - Multi-monitor and Per-Monitor-V2 high-DPI aware; live size indicator while selecting.
 - `Enter` copies the whole monitor under the cursor, `Esc` / right click cancels.
 - Tray icon: left click to capture, right click for *Start with Windows* and *Exit*.

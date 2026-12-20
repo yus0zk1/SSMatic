@@ -5,7 +5,7 @@ IDI_APP ICON "ssmatic.ico"
 CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "ssmatic.manifest"
 
 /* Texts are replaced at runtime (English / Turkish). */
-IDD_SETTINGS DIALOGEX 0, 0, 234, 154
+IDD_SETTINGS DIALOGEX 0, 0, 234, 190
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "SSMatic"
 FONT 9, "Segoe UI", 400, 0, 1
@@ -13,18 +13,21 @@ BEGIN
     LTEXT           "Screenshot hotkey:", IDC_LBL_HOTKEY, 10, 8, 214, 9
     PUSHBUTTON      "", IDC_HOTKEY, 10, 19, 154, 16
     PUSHBUTTON      "Default", IDC_RESET, 168, 19, 56, 16
-    LTEXT           "", IDC_HINT, 10, 38, 214, 9
-    AUTOCHECKBOX    "Start with Windows", IDC_STARTUP, 10, 52, 214, 11
-    GROUPBOX        "While selecting", IDC_GROUP, 10, 68, 214, 58
-    LTEXT           "", IDC_KEYS, 18, 80, 82, 42
-    LTEXT           "", IDC_ACTIONS, 102, 80, 116, 42
-    DEFPUSHBUTTON   "OK", IDOK, 120, 132, 50, 14
-    PUSHBUTTON      "Cancel", IDCANCEL, 174, 132, 50, 14
+    AUTOCHECKBOX    "Hotkey to save the copied image (Save As):", IDC_SAVE_ON, 10, 41, 214, 11
+    PUSHBUTTON      "", IDC_SAVE_HOTKEY, 10, 54, 154, 16
+    PUSHBUTTON      "Default", IDC_SAVE_RESET, 168, 54, 56, 16
+    LTEXT           "", IDC_HINT, 10, 74, 214, 9
+    AUTOCHECKBOX    "Start with Windows", IDC_STARTUP, 10, 88, 214, 11
+    GROUPBOX        "While selecting", IDC_GROUP, 10, 104, 214, 58
+    LTEXT           "", IDC_KEYS, 18, 116, 82, 42
+    LTEXT           "", IDC_ACTIONS, 102, 116, 116, 42
+    DEFPUSHBUTTON   "OK", IDOK, 120, 168, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 174, 168, 50, 14
 END
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION     1,1,0,0
-PRODUCTVERSION  1,1,0,0
+FILEVERSION     1,2,0,0
+PRODUCTVERSION  1,2,0,0
 FILEOS          VOS_NT_WINDOWS32
 FILETYPE        VFT_APP
 BEGIN
@@ -34,12 +37,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "yusozki"
             VALUE "FileDescription",  "SSMatic - region screenshot to clipboard"
-            VALUE "FileVersion",      "1.1.0"
+            VALUE "FileVersion",      "1.2.0"
             VALUE "InternalName",     "ssmatic"
             VALUE "LegalCopyright",   "Copyright (c) 2026 yusozki. MIT License."
             VALUE "OriginalFilename", "ssmatic.exe"
             VALUE "ProductName",      "SSMatic"
-            VALUE "ProductVersion",   "1.1.0"
+            VALUE "ProductVersion",   "1.2.0"
         END
     END
     BLOCK "VarFileInfo"
