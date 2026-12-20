@@ -26,8 +26,8 @@ BEGIN
 END
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION     1,2,0,0
-PRODUCTVERSION  1,2,0,0
+FILEVERSION     1,2,1,0
+PRODUCTVERSION  1,2,1,0
 FILEOS          VOS_NT_WINDOWS32
 FILETYPE        VFT_APP
 BEGIN
@@ -35,14 +35,14 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "CompanyName",      "yusozki"
+            VALUE "CompanyName",      "yus0zk1"
             VALUE "FileDescription",  "SSMatic - region screenshot to clipboard"
-            VALUE "FileVersion",      "1.2.0"
+            VALUE "FileVersion",      "1.2.1"
             VALUE "InternalName",     "ssmatic"
-            VALUE "LegalCopyright",   "Copyright (c) 2026 yusozki. MIT License."
+            VALUE "LegalCopyright",   "Copyright (c) 2026 yus0zk1. MIT License."
             VALUE "OriginalFilename", "ssmatic.exe"
             VALUE "ProductName",      "SSMatic"
-            VALUE "ProductVersion",   "1.2.0"
+            VALUE "ProductVersion",   "1.2.1"
         END
     END
     BLOCK "VarFileInfo"

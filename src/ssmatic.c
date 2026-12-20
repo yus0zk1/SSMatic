@@ -5,7 +5,7 @@
  * An optional second hotkey saves that image through the Windows "Save as" dialog.
  * Pure Win32, no C runtime, no dependencies.
  *
- * Copyright (c) 2026 yusozki - MIT License
+ * Copyright (c) 2026 yus0zk1 - MIT License
  */
 #ifndef UNICODE
 #define UNICODE

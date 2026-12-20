@@ -114,4 +114,4 @@ Build with MinGW-w64: run `build.bat`.
 
 ## License
 
-[MIT](LICENSE) © 2026 yusozki
+[MIT](LICENSE) © 2026 yus0zk1
